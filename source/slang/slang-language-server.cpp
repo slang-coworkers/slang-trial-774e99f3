@@ -113,6 +113,19 @@ String uriToCanonicalPath(const String& uri)
     return canonnicalPath;
 }
 
+// A `null` configuration value means the client has no setting for the section.
+// Clients without any `slang.*` settings (Zed, for example) answer
+// `workspace/configuration` with `null` for every requested section, and unlike a
+// missing entry a `null` passes an `isValid()` check and converts to `false`/empty.
+// Applying it would silently flip settings — `slang.searchInAllWorkspaceDirectories`
+// turned off stops includes of files that are not open in the editor from resolving.
+// Treat `null` as "no setting" and keep the default; an explicit JSON `false` still
+// applies.
+static bool isConfigurationValueSet(const JSONValue& value)
+{
+    return value.isValid() && value.type != JSONValue::Type::Null;
+}
+
 SlangResult LanguageServer::parseNextMessage()
 {
     const JSONRPCMessageType msgType = m_connection->getMessageType();
@@ -2356,7 +2369,7 @@ void sendRefreshRequests(JSONRPCConnection* connection)
 
 void LanguageServer::updatePredefinedMacros(const JSONValue& macros)
 {
-    if (macros.isValid())
+    if (isConfigurationValueSet(macros))
     {
         auto container = m_connection->getContainer();
         JSONToNativeConverter converter(container, &m_typeMap, m_connection->getSink());
@@ -2373,7 +2386,7 @@ void LanguageServer::updatePredefinedMacros(const JSONValue& macros)
 
 void LanguageServer::updateSearchPaths(const JSONValue& value)
 {
-    if (value.isValid())
+    if (isConfigurationValueSet(value))
     {
         auto container = m_connection->getContainer();
         JSONToNativeConverter converter(container, &m_typeMap, m_connection->getSink());
@@ -2390,7 +2403,7 @@ void LanguageServer::updateSearchPaths(const JSONValue& value)
 
 void LanguageServer::updateSearchInWorkspace(const JSONValue& value)
 {
-    if (value.isValid())
+    if (isConfigurationValueSet(value))
     {
         auto container = m_connection->getContainer();
         JSONToNativeConverter converter(container, &m_typeMap, m_connection->getSink());
@@ -2407,7 +2420,7 @@ void LanguageServer::updateSearchInWorkspace(const JSONValue& value)
 
 void LanguageServer::updateCommitCharacters(const JSONValue& jsonValue)
 {
-    if (jsonValue.isValid())
+    if (isConfigurationValueSet(jsonValue))
     {
         auto container = m_connection->getContainer();
         JSONToNativeConverter converter(container, &m_typeMap, m_connection->getSink());
@@ -2440,19 +2453,19 @@ void LanguageServer::updateFormattingOptions(
 {
     auto container = m_connection->getContainer();
     JSONToNativeConverter converter(container, &m_typeMap, m_connection->getSink());
-    if (enableFormatOnType.isValid())
+    if (isConfigurationValueSet(enableFormatOnType))
         converter.convert(enableFormatOnType, &m_core.m_formatOptions.enableFormatOnType);
-    if (clangFormatLoc.isValid())
+    if (isConfigurationValueSet(clangFormatLoc))
         converter.convert(clangFormatLoc, &m_core.m_formatOptions.clangFormatLocation);
-    if (clangFormatStyle.isValid())
+    if (isConfigurationValueSet(clangFormatStyle))
         converter.convert(clangFormatStyle, &m_core.m_formatOptions.style);
-    if (clangFormatFallbackStyle.isValid())
+    if (isConfigurationValueSet(clangFormatFallbackStyle))
         converter.convert(clangFormatFallbackStyle, &m_core.m_formatOptions.fallbackStyle);
-    if (allowLineBreakOnType.isValid())
+    if (isConfigurationValueSet(allowLineBreakOnType))
         converter.convert(
             allowLineBreakOnType,
             &m_core.m_formatOptions.allowLineBreakInOnTypeFormatting);
-    if (allowLineBreakInRange.isValid())
+    if (isConfigurationValueSet(allowLineBreakInRange))
         converter.convert(
             allowLineBreakInRange,
             &m_core.m_formatOptions.allowLineBreakInRangeFormatting);
@@ -2466,10 +2479,12 @@ void LanguageServer::updateInlayHintOptions(
 {
     auto container = m_connection->getContainer();
     JSONToNativeConverter converter(container, &m_typeMap, m_connection->getSink());
-    bool showDeducedType = false;
-    bool showParameterNames = false;
-    converter.convert(deducedTypes, &showDeducedType);
-    converter.convert(parameterNames, &showParameterNames);
+    bool showDeducedType = m_core.m_inlayHintOptions.showDeducedType;
+    bool showParameterNames = m_core.m_inlayHintOptions.showParameterNames;
+    if (isConfigurationValueSet(deducedTypes))
+        converter.convert(deducedTypes, &showDeducedType);
+    if (isConfigurationValueSet(parameterNames))
+        converter.convert(parameterNames, &showParameterNames);
     if (showDeducedType != m_core.m_inlayHintOptions.showDeducedType ||
         showParameterNames != m_core.m_inlayHintOptions.showParameterNames)
     {
@@ -2483,7 +2498,7 @@ void LanguageServer::updateInlayHintOptions(
 
 void LanguageServer::updateTraceOptions(const JSONValue& value)
 {
-    if (value.isValid())
+    if (isConfigurationValueSet(value))
     {
         auto container = m_connection->getContainer();
         JSONToNativeConverter converter(container, &m_typeMap, m_connection->getSink());
@@ -2502,7 +2517,7 @@ void LanguageServer::updateTraceOptions(const JSONValue& value)
 
 void LanguageServer::updateWorkspaceFlavor(const JSONValue& value)
 {
-    if (value.isValid())
+    if (isConfigurationValueSet(value))
     {
         auto container = m_connection->getContainer();
         JSONToNativeConverter converter(container, &m_typeMap, m_connection->getSink());
@@ -2532,7 +2547,7 @@ void LanguageServer::updateWorkspaceFlavor(const JSONValue& value)
 // configuration.
 void LanguageServer::updatePredefinedLanguageVersion(const JSONValue& value)
 {
-    if (value.isValid())
+    if (isConfigurationValueSet(value))
     {
         auto container = m_connection->getContainer();
         JSONToNativeConverter converter(container, &m_typeMap, m_connection->getSink());
@@ -3066,7 +3081,7 @@ SlangResult LanguageServerCore::didChangeTextDocument(const DidChangeTextDocumen
 SlangResult LanguageServer::didChangeConfiguration(
     const LanguageServerProtocol::DidChangeConfigurationParams& args)
 {
-    if (args.settings.isValid() && args.settings.type != JSONValue::Type::Null)
+    if (isConfigurationValueSet(args.settings))
     {
         updateConfigFromJSON(args.settings);
     }
