@@ -23,6 +23,7 @@
 
 #include "compiler-core/slang-artifact-associated-impl.h"
 #include "compiler-core/slang-downstream-compiler.h"
+#include "compiler-core/slang-json-native.h"
 #include "compiler-core/slang-language-server-protocol.h"
 #include "compiler-core/slang-nvrtc-compiler.h"
 #include "diagnostic-annotation-util.h"
@@ -2724,6 +2725,18 @@ TestResult runLanguageServerTest(TestContext* context, TestInput& input)
         return TestResult::Pass;
     }
     auto connection = context->m_languageServerConnection.Ptr();
+    // Parse the params of a server-to-client call. `getMessage` only handles response
+    // messages (it requires a `result` field), so a call's params need a direct
+    // conversion.
+    RttiTypeFuncsMap typeMap = JSONNativeUtil::getTypeFuncsMap();
+    auto getCallParams = [&](const JSONValue& params, auto* out) -> SlangResult
+    {
+        JSONToNativeConverter converter(
+            connection->getContainer(),
+            &typeMap,
+            connection->getSink());
+        return converter.convert(params, out);
+    };
     LanguageServerProtocol::InitializeParams initParams;
     LanguageServerProtocol::WorkspaceFolder wsFolder;
     wsFolder.name = "test";
@@ -2831,6 +2844,47 @@ TestResult runLanguageServerTest(TestContext* context, TestInput& input)
             return TestResult::Fail;
     }
 
+    if (input.testOptions->commandOptions.containsKey("null-config-response"))
+    {
+        // Complete the initialize handshake the way a client without any `slang.*`
+        // settings does: the server issues `client/registerCapability` and
+        // `workspace/configuration` requests, and the client answers the latter with
+        // `null` for every section it has no setting for.
+        connection->sendCall(UnownedStringSlice("initialized"));
+        bool configurationAnswered = false;
+        while (!configurationAnswered)
+        {
+            if (SLANG_FAILED(connection->waitForResult(60000)))
+                return TestResult::Fail;
+            if (connection->getMessageType() != JSONRPCMessageType::Call)
+                continue;
+            JSONRPCCall serverCall;
+            if (SLANG_FAILED(connection->getRPC(&serverCall)))
+                return TestResult::Fail;
+            if (serverCall.method == "workspace/configuration")
+            {
+                LanguageServerProtocol::ConfigurationParams configParams;
+                if (SLANG_FAILED(getCallParams(serverCall.params, &configParams)))
+                    return TestResult::Fail;
+                auto container = connection->getContainer();
+                List<JSONValue> nullValues;
+                for (Index i = 0; i < configParams.items.getCount(); i++)
+                    nullValues.add(JSONValue::makeNull());
+                JSONResultResponse response;
+                response.id = serverCall.id;
+                response.result =
+                    container->createArray(nullValues.getBuffer(), nullValues.getCount());
+                if (SLANG_FAILED(connection->sendRPC(&response)))
+                    return TestResult::Fail;
+                configurationAnswered = true;
+            }
+            else
+            {
+                connection->sendNullResult(serverCall.id);
+            }
+        }
+    }
+
     // Send open document call.
     String testFileContent;
 
@@ -2862,7 +2916,7 @@ TestResult runLanguageServerTest(TestContext* context, TestInput& input)
                 {
                     diagnosticsReceived = true;
                     LanguageServerProtocol::PublishDiagnosticsParams arg;
-                    if (SLANG_FAILED(connection->getMessage(&arg)))
+                    if (SLANG_FAILED(getCallParams(call.params, &arg)))
                         return SLANG_FAIL;
                     diagnostics.add(arg);
                     goto repeat;
